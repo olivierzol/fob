@@ -257,7 +257,7 @@ public final class Agent: @unchecked Sendable {
         }
         // Prefer the alias matching the key name so multiple Host blocks sharing one
         // HostName (github-work / github-personal → github.com) attribute correctly.
-        let destination = SessionBinding.describe(bindings, preferredAlias: key.name)
+        var destination = SessionBinding.describe(bindings, preferredAlias: key.name)
 
         // Fail closed: a policy file that exists but can't be read/decoded must never
         // silently degrade to the open default and drop a pin. Refuse until it's fixed.
@@ -291,11 +291,19 @@ public final class Agent: @unchecked Sendable {
             break // an ordinary SSH authentication payload — continue below
         }
 
+        // session-bind only proves the bound host took part in *some* session. What makes the
+        // bytes below a login to that host is their leading session ID: it must be the bound
+        // session's. Without this check a process could bind to host A (anyone can complete a
+        // key exchange with A) and then have a login for host B signed under A's name.
+        let payloadIsBound = Self.payload(dataToSign, belongsTo: bindings.last, keyBlob: requestedBlob)
+
         // Pinning: a pinned key signs only for its verified, bound host — refused
-        // before any Touch ID prompt, so a blocked request never costs a touch.
+        // before any Touch ID prompt, so a blocked request never costs a touch. The binding
+        // must be the final hop (not an agent-forwarding hop) and the payload must be a login
+        // to that very session.
         if !policy.pinnedHostKeys.isEmpty {
-            guard let bound = bindings.last, bound.verified,
-                  policy.pinnedHostKeys.contains(bound.hostKeyBlob) else {
+            guard let bound = bindings.last, bound.verified, !bound.isForwarding,
+                  policy.pinnedHostKeys.contains(bound.hostKeyBlob), payloadIsBound else {
                 log("REFUSED key '\(key.name)' for \(destination) (\(peer)) — key is pinned to its host")
                 audit.record("refused-pin", key: key.name, destination: destination, peer: peer)
                 announce(.refusedPin, "⛔️ Blocked: \(peer) tried to use pinned key '\(key.name)' for \(destination)",
@@ -304,7 +312,16 @@ public final class Agent: @unchecked Sendable {
             }
         }
 
-        let reuseWindow = min(policy.reuseSeconds ?? 0, 300)
+        // An unpinned key may sign anything, but the prompt must not name a host the payload
+        // isn't tied to: on a bound connection whose payload doesn't match the binding, say so
+        // instead of repeating the bound host, and never reuse (or grant) a touch for it.
+        let unboundPayload = !bindings.isEmpty && !payloadIsBound
+        if unboundPayload {
+            destination = "an UNKNOWN destination"
+            log("sign request from \(peer) with key '\(key.name)' is not tied to its session-bind — treating the destination as unknown")
+        }
+
+        let reuseWindow = unboundPayload ? 0 : min(policy.reuseSeconds ?? 0, 300)
         // The destination a reuse grant is bound to: the verified host key of this
         // connection (nil when unbound). Reuse is only honored for the same value.
         let reuseDestination = bindings.last?.hostKeyBlob
@@ -399,6 +416,13 @@ public final class Agent: @unchecked Sendable {
                      key: key.name, destination: purpose, peer: peer)
             return Data([AgentMessage.failure.rawValue])
         }
+    }
+
+    /// Whether `data` is a public-key login request for the session `binding` vouches for,
+    /// made with the key the client asked to sign with. False when there is no binding.
+    static func payload(_ data: Data, belongsTo binding: SessionBinding?, keyBlob: Data) -> Bool {
+        guard let binding, let request = UserAuthRequest.parse(data) else { return false }
+        return request.belongs(to: binding, keyBlob: keyBlob)
     }
 
     /// The Touch ID prompt's reason for an SSH authentication.

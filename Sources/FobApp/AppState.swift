@@ -348,6 +348,8 @@ final class AppState: ObservableObject {
 
     /// Pin a key to its host after the first connection has populated known_hosts.
     /// Returns nil on success, or an error message.
+    private let firstUseHosts = FirstUseHosts()
+
     func pinHost(alias: String, host: String, port: Int) -> String? {
         guard let store else { return "Key store unavailable." }
         let hostKeys = HostResolver.knownHostKeys(for: host, port: port)
@@ -358,6 +360,7 @@ final class AppState: ObservableObject {
             var policy = try store.loadPolicyForMutation(name: alias)
             policy.pinnedHostKeys.append(contentsOf: hostKeys.filter { !policy.pinnedHostKeys.contains($0) })
             try store.savePolicy(policy, name: alias)
+            firstUseHosts.clear(alias: alias) // pinned with the caution on screen
             refreshKeys()
             return nil
         } catch {
@@ -524,6 +527,7 @@ final class AppState: ObservableObject {
         guard let args = HostSetup.installArguments(alias: c.alias) else {
             return .needsManual(command: fallback, detail: "")
         }
+        noteFirstUseIfUnknown(c) // the install connects with accept-new — remember it did
         let (status, output) = await runProcess("/usr/bin/ssh", args, stdin: pubLine + "\n")
         if status == 0 && output.contains("fob-installed") { return .installed }
         if status == 0 && output.contains("fob-present") { return .alreadyPresent }
@@ -586,17 +590,35 @@ final class AppState: ObservableObject {
     /// with StrictHostKeyChecking=yes (reject a changed/MITM key) instead of trusting on
     /// first use; when it doesn't, the connection is genuinely first-use (TOFU), which the
     /// UI labels honestly rather than presenting as verified identity (CG-04).
+    ///
+    /// Looked up on the candidate's exact port — the same lookup `pinHost` uses — so the
+    /// caution, the fingerprint shown and the key that gets pinned always agree. (An any-port
+    /// match would call a port-22 host "known" because of an unrelated `[host]:2222` entry.)
     func hostIsKnown(_ c: MigrationCandidate) -> Bool {
-        !HostResolver.knownHostKeys(for: c.host, port: c.port == 22 ? nil : c.port).isEmpty
+        !HostResolver.knownHostKeys(for: c.host, port: c.port).isEmpty
+    }
+
+    /// Whether this host's key is (or is about to be) trusted on first use rather than
+    /// verified: either it isn't in known_hosts yet, or fob itself put it there with
+    /// accept-new and the owner hasn't pinned since. The second half survives the page
+    /// being re-opened, which a fresh known_hosts lookup does not.
+    func isFirstUse(_ c: MigrationCandidate) -> Bool {
+        !hostIsKnown(c) || firstUseHosts.isMarked(alias: c.alias, host: c.host, port: c.port)
+    }
+
+    /// Call right before fob connects to a host it may be seeing for the first time.
+    private func noteFirstUseIfUnknown(_ c: MigrationCandidate) {
+        if !hostIsKnown(c) { firstUseHosts.mark(alias: c.alias, host: c.host, port: c.port) }
     }
 
     private func strictHostKeyOption(_ c: MigrationCandidate) -> String {
-        "StrictHostKeyChecking=" + (hostIsKnown(c) ? "yes" : "accept-new")
+        noteFirstUseIfUnknown(c)
+        return "StrictHostKeyChecking=" + (hostIsKnown(c) ? "yes" : "accept-new")
     }
 
     /// The `SHA256:…` fingerprint of the host's current known_hosts key, for a TOFU caution.
     func hostKeyFingerprint(_ c: MigrationCandidate) -> String? {
-        HostResolver.fingerprint(forHost: c.host, port: c.port == 22 ? nil : c.port)
+        HostResolver.fingerprint(forHost: c.host, port: c.port)
     }
 
     private static let unsafeDestinationMessage =

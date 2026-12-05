@@ -137,15 +137,21 @@ extension Profile {
         case unknownKeyReference(alias: String, keyName: String)
         case duplicateKeyName(String)
         case duplicateAlias(String)
+        case invalidSigningEmail(keyName: String)
+        case invalidText(field: String)
 
         public var description: String {
             switch self {
+            case .invalidSigningEmail(let keyName):
+                return "key '\(Profile.displaySafe(keyName))' has an unsafe signingEmail (it is written to ~/.ssh/allowed_signers, so it must be one token with no whitespace, quotes or control characters)"
+            case .invalidText(let field):
+                return "\(Profile.displaySafe(field)) contains unexpected characters"
             case .unsupportedVersion(let v):
                 return "profile version \(v) is newer than this fob understands (\(Profile.currentVersion)) — upgrade fob"
             case .invalidKeyName(let name):
-                return "invalid key name '\(name)'"
+                return "invalid key name '\(Profile.displaySafe(name))'"
             case .invalidHostField(let alias, let field, let value):
-                return "host '\(alias)' has an unsafe \(field) value '\(value)'"
+                return "host '\(Profile.displaySafe(alias))' has an unsafe \(field) value '\(Profile.displaySafe(value))'"
             case .unknownKeyReference(let alias, let keyName):
                 return "host '\(alias)' references key '\(keyName)', which isn't in the profile"
             case .duplicateKeyName(let name): return "key '\(name)' appears more than once"
@@ -154,10 +160,34 @@ extension Profile {
         }
     }
 
+    /// A profile string made safe to print: control characters (newlines and terminal escapes
+    /// included) are dropped and the length is capped. Validation already rejects such values;
+    /// this is for the error messages that have to quote the offending value.
+    public static func displaySafe(_ s: String, maxChars: Int = 80) -> String {
+        let scalars = s.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }
+        let text = String(String.UnicodeScalarView(scalars))
+        return text.count > maxChars ? String(text.prefix(maxChars)) + "…" : text
+    }
+
+    /// A value that is only ever *displayed* (never written to a config file): short, and free of
+    /// control characters so it can't move the cursor or hide lines of the import plan.
+    static func isPlainText(_ s: String, maxChars: Int, allowed: CharacterSet) -> Bool {
+        !s.isEmpty && s.count <= maxChars && s.unicodeScalars.allSatisfy { allowed.contains($0) }
+    }
+
+    private static let asciiAlphanumerics = CharacterSet(charactersIn:
+        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
+
     /// Every problem found, empty when the profile is safe to import.
     public func validate() -> [Issue] {
         var issues: [Issue] = []
         if version > Profile.currentVersion { issues.append(.unsupportedVersion(version)) }
+
+        // Printed before the confirmation prompt, so it must not carry terminal escapes.
+        let timestamp = Profile.asciiAlphanumerics.union(CharacterSet(charactersIn: "-:.+"))
+        if !Profile.isPlainText(exportedAt, maxChars: 40, allowed: timestamp) {
+            issues.append(.invalidText(field: "exportedAt"))
+        }
 
         var seenKeys = Set<String>()
         for key in keys {
@@ -165,6 +195,20 @@ extension Profile {
                 issues.append(.invalidKeyName(key.name)); continue
             }
             if !seenKeys.insert(key.name).inserted { issues.append(.duplicateKeyName(key.name)) }
+            // Interpolated into ~/.ssh/allowed_signers: a newline would add a signer line.
+            if let email = key.signingEmail, !SSHCheckup.AllowedSigners.isValidPrincipal(email) {
+                issues.append(.invalidSigningEmail(keyName: key.name))
+            }
+            let fingerprint = Profile.asciiAlphanumerics.union(CharacterSet(charactersIn: ":+/="))
+            if let old = key.oldFingerprint,
+               !Profile.isPlainText(old, maxChars: 100, allowed: fingerprint) {
+                issues.append(.invalidText(field: "oldFingerprint of key '\(key.name)'"))
+            }
+            for namespace in key.policy.allowedNamespaces ?? []
+            where namespace.isEmpty || namespace.count > 64
+                || namespace.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) {
+                issues.append(.invalidText(field: "a signing namespace of key '\(key.name)'"))
+            }
         }
 
         var seenAliases = Set<String>()
@@ -180,6 +224,12 @@ extension Profile {
             }
             if host.port < 1 || host.port > 65535 {
                 issues.append(.invalidHostField(alias: host.alias, field: "Port", value: String(host.port)))
+            }
+            // Directive *names* only (ProxyJump, ForwardAgent, …), printed in the import plan.
+            if host.droppedDirectives.contains(where: {
+                !Profile.isPlainText($0, maxChars: 64, allowed: Profile.asciiAlphanumerics)
+            }) {
+                issues.append(.invalidText(field: "droppedDirectives of host '\(host.alias)'"))
             }
             if !seenAliases.insert(host.alias).inserted { issues.append(.duplicateAlias(host.alias)) }
             if !keys.contains(where: { $0.name == host.keyName }) {
