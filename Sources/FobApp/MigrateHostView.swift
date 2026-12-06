@@ -60,7 +60,9 @@ struct MigrateHostView: View {
         // Capture trust-on-first-use state HERE, before fob makes any connection. The server
         // flow's install step connects with accept-new and populates known_hosts, so reading
         // this later (in runVerify) would mis-report a first-seen host as already known.
-        firstUse = candidate.map { !state.hostIsKnown($0) } ?? false
+        // `isFirstUse` also remembers a host fob itself accepted earlier, so re-opening this
+        // page after the install can't turn a first-contact key into a "known" one.
+        firstUse = candidate.map { state.isFirstUse($0) } ?? false
         install = nil; applied = nil; verified = nil
         pinned = state.keys.first { $0.name == alias }?.isPinned ?? false
         pinNote = nil; retired = nil; busy = false

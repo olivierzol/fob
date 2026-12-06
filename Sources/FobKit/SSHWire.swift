@@ -156,3 +156,50 @@ enum SSHSIG {
         }
     }
 }
+
+/// The data an SSH client asks the agent to sign for public-key login (RFC 4252 §7, plus
+/// OpenSSH's host-bound variant from PROTOCOL):
+///
+///     string session_id   byte 50 (SSH_MSG_USERAUTH_REQUEST)
+///     string user   string "ssh-connection"   string method   boolean TRUE
+///     string algorithm   string public_key   [string server_host_key — host-bound only]
+///
+/// The leading session ID is what ties a signature to one SSH session. `session-bind` proves a
+/// host took part in *a* session; comparing that session's ID with this one is what proves the
+/// bytes being signed are a login to *that* host and not to some other one.
+struct UserAuthRequest: Equatable {
+    let sessionID: Data
+    let publicKeyBlob: Data
+    /// Present only for `publickey-hostbound-v00@openssh.com` (OpenSSH ≥ 8.9).
+    let hostKeyBlob: Data?
+
+    static let messageType: UInt8 = 50
+    static let hostBoundMethod = "publickey-hostbound-v00@openssh.com"
+
+    /// nil unless `data` is exactly a public-key userauth request (no trailing bytes).
+    static func parse(_ data: Data) -> UserAuthRequest? {
+        var reader = SSHReader(data)
+        do {
+            let sessionID = try reader.readString()
+            guard !sessionID.isEmpty, try reader.readByte() == messageType else { return nil }
+            _ = try reader.readString() // user
+            guard try reader.readString() == Data("ssh-connection".utf8) else { return nil }
+            let method = String(decoding: try reader.readString(), as: UTF8.self)
+            guard method == "publickey" || method == hostBoundMethod else { return nil }
+            guard try reader.readByte() == 1 else { return nil } // has-signature flag
+            _ = try reader.readString() // signature algorithm
+            let publicKey = try reader.readString()
+            let hostKey = method == hostBoundMethod ? try reader.readString() : nil
+            guard reader.isAtEnd else { return nil }
+            return UserAuthRequest(sessionID: sessionID, publicKeyBlob: publicKey, hostKeyBlob: hostKey)
+        } catch {
+            return nil
+        }
+    }
+
+    /// Whether this request is a login, with `keyBlob`, to the session `binding` vouches for.
+    func belongs(to binding: SessionBinding, keyBlob: Data) -> Bool {
+        sessionID == binding.sessionID && publicKeyBlob == keyBlob
+            && (hostKeyBlob == nil || hostKeyBlob == binding.hostKeyBlob)
+    }
+}

@@ -212,6 +212,16 @@ public enum SSHCheckup {
             return fileText.contains(kf)
         }
 
+        /// Whether `principal` is safe to write as the first field of an allowed_signers line:
+        /// one token, so it can't end the line early (a newline would start a second, attacker-
+        /// written signer line), open a quoted string, or turn the line into a comment.
+        public static func isValidPrincipal(_ principal: String) -> Bool {
+            guard !principal.isEmpty, principal.count <= 254, !principal.hasPrefix("#") else { return false }
+            let unsafe = CharacterSet.whitespacesAndNewlines.union(.controlCharacters)
+                .union(CharacterSet(charactersIn: "\"'"))
+            return principal.unicodeScalars.allSatisfy { !unsafe.contains($0) }
+        }
+
         public static func entry(email: String, pubLine: String) -> String {
             "\(email) namespaces=\"git\" \(pubLine)"
         }

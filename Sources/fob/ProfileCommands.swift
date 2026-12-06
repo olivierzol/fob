@@ -125,7 +125,7 @@ enum ProfileCommands {
         // A profile is untrusted input — refuse anything unsafe before it can reach ~/.ssh/config.
         let issues = profile.validate()
         guard issues.isEmpty else {
-            for issue in issues { print("error: \(issue)") }
+            for issue in issues { print("error: \(Profile.displaySafe(issue.description, maxChars: 300))") }
             fail("profile rejected (\(issues.count) problem(s))")
         }
 
@@ -138,6 +138,22 @@ enum ProfileCommands {
             let level = (key.policy.requireBiometry ?? forceBiometry)
                 ? "Touch ID only" : "Touch ID, Apple Watch, or password"
             print("  + key '\(key.name)' (\(level))")
+            // Everything the key's imported policy will do — it is applied verbatim below, so it
+            // has to be on screen before the confirmation, not just in the profile file.
+            let pins = key.policy.pinnedHostKeys.count
+            if pins > 0 { print("      pinned to \(pins) host key\(pins == 1 ? "" : "s") carried in the profile") }
+            if let namespaces = key.policy.allowedNamespaces {
+                print(namespaces.isEmpty
+                    ? "      signing disabled (no namespaces allowed)"
+                    : "      signs only: \(namespaces.joined(separator: ", "))")
+            }
+            let reuse = min(key.policy.reuseSeconds ?? 0, 300)
+            if reuse > 0 {
+                print("      ! touch reuse ON: one approval is reused for \(Int(reuse))s without a new prompt")
+            }
+            if key.signsCommits, let email = key.signingEmail {
+                print("      adds '\(email)' with this key to ~/.ssh/allowed_signers")
+            }
         }
         for name in plan.keysSkipped { print("  · key '\(name)' already exists — skipped") }
         for host in plan.hostsToAdd { print("  + host '\(host.alias)' → \(host.user)@\(host.hostName)") }
@@ -160,7 +176,7 @@ enum ProfileCommands {
             print("\nDry run — nothing was created or written.")
             return
         }
-        guard Setup.confirm("Create these keys and apply the config change?") else {
+        guard Setup.confirm("Create these keys with the policies above and apply the config change?") else {
             print("Cancelled."); return
         }
 
@@ -198,6 +214,7 @@ enum ProfileCommands {
         var addedSigners = false
         for key in created where key.signsCommits {
             guard let email = key.signingEmail,
+                  SSHCheckup.AllowedSigners.isValidPrincipal(email), // validate() checked; never trust it twice
                   let pubLine = try? String(contentsOf: pubURL(key.name), encoding: .utf8)
                       .trimmingCharacters(in: .whitespacesAndNewlines),
                   let updated = SSHCheckup.AllowedSigners.appending(signersText, email: email,
