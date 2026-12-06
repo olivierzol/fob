@@ -113,6 +113,62 @@ final class AuditFixTests: XCTestCase {
         XCTAssertTrue(SSHCheckup.AllowedSigners.isValidPrincipal("me+work@example.com"))
     }
 
+    /// allowed_signers principals are patterns: these would trust the key for other identities.
+    func testSigningEmailCannotBeAPattern() {
+        for bad in ["*", "*@example.com", "me@example.co?", "!me@example.com", "me@example.com,boss@example.com"] {
+            XCTAssertEqual(profile(email: bad).validate(), [.invalidSigningEmail(keyName: "k")], bad)
+        }
+    }
+
+    // MARK: - sign() gating (authDecision)
+
+    private let sessionA = Data("session-A".utf8)
+
+    private func decide(pins: [Data] = [], reuse: Double? = nil, bindings: [SessionBinding],
+                        payload: Data) -> Agent.AuthDecision {
+        Agent.authDecision(policy: KeyPolicy(pinnedHostKeys: pins, reuseSeconds: reuse),
+                           bindings: bindings, data: payload, keyBlob: keyBlob)
+    }
+
+    private var loginToA: Data { userauth(sessionID: sessionA, key: keyBlob) }
+    private var loginElsewhere: Data { userauth(sessionID: Data("session-B".utf8), key: keyBlob) }
+
+    func testPinnedKeySignsOnlyALoginToItsBoundHost() {
+        let bound = [binding(hostA, session: "session-A")]
+        XCTAssertEqual(decide(pins: [hostA], reuse: 30, bindings: bound, payload: loginToA),
+                       .prompt(unknownDestination: false, reuseWindow: 30, reuseDestination: hostA))
+        XCTAssertEqual(decide(pins: [hostA], bindings: bound, payload: loginElsewhere), .refusePin,
+                       "bound to A, payload for another session")
+        XCTAssertEqual(decide(pins: [hostB], bindings: bound, payload: loginToA), .refusePin, "pinned elsewhere")
+        XCTAssertEqual(decide(pins: [hostA], bindings: [], payload: loginToA), .refusePin, "no session-bind")
+    }
+
+    func testPinnedKeyRefusesAForwardingHopOrUnverifiedBinding() {
+        let viaA = [binding(hostA, session: "session-A", forwarding: true)]
+        XCTAssertEqual(decide(pins: [hostA], bindings: viaA, payload: loginToA), .refusePin)
+        let unverified = [SessionBinding(hostKeyBlob: hostA, sessionID: sessionA, isForwarding: false, verified: false)]
+        XCTAssertEqual(decide(pins: [hostA], bindings: unverified, payload: loginToA), .refusePin)
+    }
+
+    func testUnpinnedKeyPromptsForUnknownDestinationWithoutReuse() {
+        let bound = [binding(hostA, session: "session-A")]
+        XCTAssertEqual(decide(reuse: 60, bindings: bound, payload: loginElsewhere),
+                       .prompt(unknownDestination: true, reuseWindow: 0, reuseDestination: hostA))
+        XCTAssertEqual(decide(reuse: 60, bindings: bound, payload: loginToA),
+                       .prompt(unknownDestination: false, reuseWindow: 60, reuseDestination: hostA))
+        XCTAssertEqual(decide(reuse: 900, bindings: bound, payload: loginToA),
+                       .prompt(unknownDestination: false, reuseWindow: 300, reuseDestination: hostA), "capped")
+    }
+
+    /// The review finding: a process that skips session-bind must not spend a cached touch.
+    func testNoReuseWithoutAVerifiedBinding() {
+        XCTAssertEqual(decide(reuse: 60, bindings: [], payload: loginToA),
+                       .prompt(unknownDestination: false, reuseWindow: 0, reuseDestination: nil))
+        let unverified = [SessionBinding(hostKeyBlob: hostA, sessionID: sessionA, isForwarding: false, verified: false)]
+        XCTAssertEqual(decide(reuse: 60, bindings: unverified, payload: loginToA),
+                       .prompt(unknownDestination: false, reuseWindow: 0, reuseDestination: hostA))
+    }
+
     /// Strings printed before the confirmation prompt can't carry terminal escapes.
     func testDisplayedProfileStringsRejectControlCharacters() {
         XCTAssertEqual(profile(exportedAt: "2026\u{1B}[1A\u{1B}[2K").validate(),
