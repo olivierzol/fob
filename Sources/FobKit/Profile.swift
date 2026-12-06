@@ -143,7 +143,7 @@ extension Profile {
         public var description: String {
             switch self {
             case .invalidSigningEmail(let keyName):
-                return "key '\(Profile.displaySafe(keyName))' has an unsafe signingEmail (it is written to ~/.ssh/allowed_signers, so it must be one token with no whitespace, quotes or control characters)"
+                return "key '\(Profile.displaySafe(keyName))' has an unsafe signingEmail (it is written to ~/.ssh/allowed_signers, so it must be one literal identity with no whitespace, quotes, control characters or * ? ! , patterns)"
             case .invalidText(let field):
                 return "\(Profile.displaySafe(field)) contains unexpected characters"
             case .unsupportedVersion(let v):

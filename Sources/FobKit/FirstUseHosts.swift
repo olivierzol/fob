@@ -7,7 +7,8 @@ import Foundation
 /// connection has written the entry, the host looks exactly like one the owner trusted long
 /// ago. Recomputing first-use from known_hosts therefore loses the caution as soon as a page
 /// reloads — and a key accepted blind would then be pinned as if it had been checked. The
-/// marker is written *before* fob connects and cleared only when the owner pins.
+/// marker is written *before* fob connects, and cleared when the owner pins from the page that
+/// shows the caution, or when the key is deleted.
 public struct FirstUseHosts {
     static let defaultsKey = "fob.firstUseHosts"
     private let defaults: UserDefaults
@@ -31,7 +32,7 @@ public struct FirstUseHosts {
         entries[alias] == Self.target(host: host, port: port)
     }
 
-    /// The owner has seen the caution and pinned (or the key is gone): forget the marker.
+    /// The owner has pinned with the caution on screen, or the key was deleted: forget it.
     public func clear(alias: String) {
         entries[alias] = nil
     }

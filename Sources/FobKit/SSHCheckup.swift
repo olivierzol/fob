@@ -214,11 +214,13 @@ public enum SSHCheckup {
 
         /// Whether `principal` is safe to write as the first field of an allowed_signers line:
         /// one token, so it can't end the line early (a newline would start a second, attacker-
-        /// written signer line), open a quoted string, or turn the line into a comment.
+        /// written signer line), open a quoted string, or turn the line into a comment. It must
+        /// also be one literal identity: the principals field is a comma-separated list of
+        /// patterns, so `*`, `?`, `!` or `,` would trust the key for other (or all) identities.
         public static func isValidPrincipal(_ principal: String) -> Bool {
             guard !principal.isEmpty, principal.count <= 254, !principal.hasPrefix("#") else { return false }
             let unsafe = CharacterSet.whitespacesAndNewlines.union(.controlCharacters)
-                .union(CharacterSet(charactersIn: "\"'"))
+                .union(CharacterSet(charactersIn: "\"'*?!,"))
             return principal.unicodeScalars.allSatisfy { !unsafe.contains($0) }
         }
 

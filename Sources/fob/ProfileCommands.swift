@@ -140,8 +140,12 @@ enum ProfileCommands {
             print("  + key '\(key.name)' (\(level))")
             // Everything the key's imported policy will do — it is applied verbatim below, so it
             // has to be on screen before the confirmation, not just in the profile file.
-            let pins = key.policy.pinnedHostKeys.count
-            if pins > 0 { print("      pinned to \(pins) host key\(pins == 1 ? "" : "s") carried in the profile") }
+            // Name each pinned host key, so a pin that doesn't match the hosts above is visible.
+            for pin in key.policy.pinnedHostKeys {
+                let known = HostResolver.name(forHostKeyBlob: pin, preferredAlias: key.name)
+                    .map { "matches \(Profile.displaySafe($0)) in known_hosts" } ?? "not in your known_hosts"
+                print("      pinned to host key \(HostResolver.fingerprint(ofHostKey: pin)) (\(known))")
+            }
             if let namespaces = key.policy.allowedNamespaces {
                 print(namespaces.isEmpty
                     ? "      signing disabled (no namespaces allowed)"
@@ -149,7 +153,7 @@ enum ProfileCommands {
             }
             let reuse = min(key.policy.reuseSeconds ?? 0, 300)
             if reuse > 0 {
-                print("      ! touch reuse ON: one approval is reused for \(Int(reuse))s without a new prompt")
+                print("      ! touch reuse ON: one approval is reused for \(Int(reuse.rounded(.up)))s without a new prompt")
             }
             if key.signsCommits, let email = key.signingEmail {
                 print("      adds '\(email)' with this key to ~/.ssh/allowed_signers")

@@ -434,6 +434,7 @@ struct MigrateHostView: View {
             pinNote = msg; pinned = false
         } else {
             pinned = true; pinNote = "Pinned — \(c.alias) will refuse any other host."
+            state.acknowledgeFirstUse(alias: c.alias) // pinned with the caution (if any) on screen
         }
     }
 

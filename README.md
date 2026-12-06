@@ -175,7 +175,7 @@ Modern ssh clients (OpenSSH 8.9+) send a `session-bind@openssh.com` message carr
 
 ### ⏱️ Touch reuse
 
-`fob reuse <key> 30` lets one approval cover the next 30 s (max 300) — enough for a `git pull`'s many connections or an rsync burst. Reused signatures are still pin-checked, notified, and audited (`signed-reused`). `fob reuse <key> off` restores touch-per-signature.
+`fob reuse <key> 30` lets one approval cover the next 30 s (max 300) — enough for a `git pull`'s many connections or an rsync burst. Reused signatures are still pin-checked, notified, and audited (`signed-reused`). For SSH logins, a touch is only reused for a login fob can tie to a verified host through `session-bind` (OpenSSH ≥ 8.9); a client that doesn't send it prompts every time. `fob reuse <key> off` restores touch-per-signature.
 
 ### 📜 Audit log
 

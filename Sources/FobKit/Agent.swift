@@ -85,8 +85,9 @@ public final class Agent: @unchecked Sendable {
 
     /// Reuse a cached authorization only for the exact destination it was approved
     /// for. Otherwise a touch approved while bound to host A could be silently spent
-    /// on host B by another local process during the window. `nil == nil` matches the
-    /// unbound case (pre-8.9 clients that don't send session-bind).
+    /// on host B by another local process during the window. SSH logins only use the
+    /// cache when bound to a verified host (`authDecision`); SSHSIG grants are scoped
+    /// to their namespace instead.
     private func cachedAuthorization(for keyName: String, destination: Data?) -> LAContext? {
         authorizationsLock.lock()
         defer { authorizationsLock.unlock() }
@@ -291,40 +292,23 @@ public final class Agent: @unchecked Sendable {
             break // an ordinary SSH authentication payload — continue below
         }
 
-        // session-bind only proves the bound host took part in *some* session. What makes the
-        // bytes below a login to that host is their leading session ID: it must be the bound
-        // session's. Without this check a process could bind to host A (anyone can complete a
-        // key exchange with A) and then have a login for host B signed under A's name.
-        let payloadIsBound = Self.payload(dataToSign, belongsTo: bindings.last, keyBlob: requestedBlob)
-
-        // Pinning: a pinned key signs only for its verified, bound host — refused
-        // before any Touch ID prompt, so a blocked request never costs a touch. The binding
-        // must be the final hop (not an agent-forwarding hop) and the payload must be a login
-        // to that very session.
-        if !policy.pinnedHostKeys.isEmpty {
-            guard let bound = bindings.last, bound.verified, !bound.isForwarding,
-                  policy.pinnedHostKeys.contains(bound.hostKeyBlob), payloadIsBound else {
-                log("REFUSED key '\(key.name)' for \(destination) (\(peer)) — key is pinned to its host")
-                audit.record("refused-pin", key: key.name, destination: destination, peer: peer)
-                announce(.refusedPin, "⛔️ Blocked: \(peer) tried to use pinned key '\(key.name)' for \(destination)",
-                         key: key.name, destination: destination, peer: peer)
-                return Data([AgentMessage.failure.rawValue])
+        let reuseWindow: Double
+        let reuseDestination: Data?
+        switch Self.authDecision(policy: policy, bindings: bindings, data: dataToSign, keyBlob: requestedBlob) {
+        case .refusePin:
+            log("REFUSED key '\(key.name)' for \(destination) (\(peer)) — key is pinned to its host")
+            audit.record("refused-pin", key: key.name, destination: destination, peer: peer)
+            announce(.refusedPin, "⛔️ Blocked: \(peer) tried to use pinned key '\(key.name)' for \(destination)",
+                     key: key.name, destination: destination, peer: peer)
+            return Data([AgentMessage.failure.rawValue])
+        case .prompt(let unknownDestination, let window, let scope):
+            if unknownDestination {
+                destination = "an UNKNOWN destination"
+                log("sign request from \(peer) with key '\(key.name)' is not tied to its session-bind — treating the destination as unknown")
             }
+            reuseWindow = window
+            reuseDestination = scope
         }
-
-        // An unpinned key may sign anything, but the prompt must not name a host the payload
-        // isn't tied to: on a bound connection whose payload doesn't match the binding, say so
-        // instead of repeating the bound host, and never reuse (or grant) a touch for it.
-        let unboundPayload = !bindings.isEmpty && !payloadIsBound
-        if unboundPayload {
-            destination = "an UNKNOWN destination"
-            log("sign request from \(peer) with key '\(key.name)' is not tied to its session-bind — treating the destination as unknown")
-        }
-
-        let reuseWindow = unboundPayload ? 0 : min(policy.reuseSeconds ?? 0, 300)
-        // The destination a reuse grant is bound to: the verified host key of this
-        // connection (nil when unbound). Reuse is only honored for the same value.
-        let reuseDestination = bindings.last?.hostKeyBlob
 
         // Within the reuse window: sign with the previously authorized context, no prompt.
         if reuseWindow > 0, let cached = cachedAuthorization(for: key.name, destination: reuseDestination) {
@@ -416,6 +400,45 @@ public final class Agent: @unchecked Sendable {
                      key: key.name, destination: purpose, peer: peer)
             return Data([AgentMessage.failure.rawValue])
         }
+    }
+
+    /// What `sign` does with an SSH login request, decided before any Touch ID prompt.
+    enum AuthDecision: Equatable {
+        /// The key is pinned and this request isn't a login to a pinned host's own session.
+        case refusePin
+        /// Ask for a touch. `unknownDestination`: the payload isn't tied to the connection's
+        /// session-bind, so the prompt must not name the bound host. `reuseWindow` (0 = none)
+        /// and `reuseDestination` scope the touch-reuse grant.
+        case prompt(unknownDestination: Bool, reuseWindow: Double, reuseDestination: Data?)
+    }
+
+    /// The gating rules for an SSH login signature, kept free of keys and prompts so they can
+    /// be tested without a Secure Enclave.
+    ///
+    /// session-bind only proves the bound host took part in *some* session. What makes `data`
+    /// a login to that host is its leading session ID: it must be the bound session's. Without
+    /// that check a process could bind to host A (anyone can complete a key exchange with A)
+    /// and then have a login for host B signed under A's name.
+    static func authDecision(policy: KeyPolicy, bindings: [SessionBinding],
+                             data: Data, keyBlob: Data) -> AuthDecision {
+        let last = bindings.last
+        let payloadIsBound = payload(data, belongsTo: last, keyBlob: keyBlob)
+
+        // Pinning: a pinned key signs only for its verified, bound host. The binding must be
+        // the final hop (not an agent-forwarding hop) and the payload a login to that session.
+        if !policy.pinnedHostKeys.isEmpty {
+            guard let last, last.verified, !last.isForwarding,
+                  policy.pinnedHostKeys.contains(last.hostKeyBlob), payloadIsBound else { return .refusePin }
+        }
+
+        // A reused touch is spent with no prompt, so it is only honored for a login the agent
+        // can tie to a verified host: a payload for the bound session. A connection that sends
+        // no session-bind at all (older OpenSSH, most non-OpenSSH clients) could be any local
+        // process asking for any host, so it gets a fresh prompt every time.
+        let reusable = payloadIsBound && last?.verified == true
+        return .prompt(unknownDestination: !bindings.isEmpty && !payloadIsBound,
+                       reuseWindow: reusable ? min(policy.reuseSeconds ?? 0, 300) : 0,
+                       reuseDestination: last?.hostKeyBlob)
     }
 
     /// Whether `data` is a public-key login request for the session `binding` vouches for,

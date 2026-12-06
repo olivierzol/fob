@@ -213,6 +213,7 @@ final class AppState: ObservableObject {
     private func cleanupAfterDelete(_ name: String) {
         let ssh = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".ssh")
         try? FileManager.default.removeItem(at: ssh.appendingPathComponent("fob_\(name).pub"))
+        firstUseHosts.clear(alias: name) // a future key with this alias starts from its own first use
         let cfg = (try? String(contentsOf: sshConfigURL, encoding: .utf8)) ?? ""
         if let new = HostSetup.removeFobHostBlock(cfg, alias: name), new != cfg {
             _ = try? HostSetup.backupAndWriteConfig(new, at: sshConfigURL)
@@ -346,10 +347,11 @@ final class AppState: ObservableObject {
         }
     }
 
-    /// Pin a key to its host after the first connection has populated known_hosts.
-    /// Returns nil on success, or an error message.
+    /// Hosts fob itself first contacted with accept-new; see `isFirstUse`.
     private let firstUseHosts = FirstUseHosts()
 
+    /// Pin a key to its host after the first connection has populated known_hosts.
+    /// Returns nil on success, or an error message.
     func pinHost(alias: String, host: String, port: Int) -> String? {
         guard let store else { return "Key store unavailable." }
         let hostKeys = HostResolver.knownHostKeys(for: host, port: port)
@@ -360,7 +362,6 @@ final class AppState: ObservableObject {
             var policy = try store.loadPolicyForMutation(name: alias)
             policy.pinnedHostKeys.append(contentsOf: hostKeys.filter { !policy.pinnedHostKeys.contains($0) })
             try store.savePolicy(policy, name: alias)
-            firstUseHosts.clear(alias: alias) // pinned with the caution on screen
             refreshKeys()
             return nil
         } catch {
@@ -604,6 +605,13 @@ final class AppState: ObservableObject {
     /// being re-opened, which a fresh known_hosts lookup does not.
     func isFirstUse(_ c: MigrationCandidate) -> Bool {
         !hostIsKnown(c) || firstUseHosts.isMarked(alias: c.alias, host: c.host, port: c.port)
+    }
+
+    /// The owner pinned from the Migrate page, where the first-use caution and fingerprint
+    /// were on screen: the host key no longer counts as accepted blind. Other pin paths
+    /// (Host Setup, `fob pin`) never showed the caution, so they leave the marker alone.
+    func acknowledgeFirstUse(alias: String) {
+        firstUseHosts.clear(alias: alias)
     }
 
     /// Call right before fob connects to a host it may be seeing for the first time.
