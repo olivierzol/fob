@@ -15,8 +15,8 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-VERSION="0.17.2"
-BUILD_NUMBER="28"
+VERSION="0.17.3"
+BUILD_NUMBER="29"
 BUNDLE_ID="dev.fob.app"
 APP="fob.app"
 
