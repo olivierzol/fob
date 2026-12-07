@@ -343,6 +343,65 @@ public enum SSHCheckup {
             fix: .command("ssh-add -l"))
     }
 
+    // MARK: - Post-quantum key exchange
+
+    /// The config line that puts OpenSSH's hybrid post-quantum key exchanges first while
+    /// keeping the rest of the default list (`^` prepends).
+    public static let postQuantumKexLine = "KexAlgorithms ^mlkem768x25519-sha256,sntrup761x25519-sha512"
+
+    /// The effective `KexAlgorithms` list from `ssh -G <host>` output, in preference order.
+    public static func kexAlgorithms(fromSSHG output: String) -> [String] {
+        for raw in output.split(whereSeparator: \.isNewline) {
+            let parts = raw.split(separator: " ", maxSplits: 1)
+            guard parts.count == 2, parts[0].lowercased() == "kexalgorithms" else { continue }
+            return parts[1].split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+        }
+        return []
+    }
+
+    /// The hybrid post-quantum exchanges OpenSSH ships (ML-KEM since 9.9, sntrup761 since 8.5).
+    public static func isPostQuantumKex(_ name: String) -> Bool {
+        name.hasPrefix("mlkem") || name.hasPrefix("sntrup")
+    }
+
+    /// Whether ssh offers a post-quantum exchange *first*. ssh picks the first algorithm in
+    /// its own list that the server also supports, so a classical one ahead of the
+    /// post-quantum ones wins against every server that supports both — the session can be
+    /// recorded today and decrypted once a large quantum computer exists. An empty list
+    /// (`ssh -G` failed) is treated as unknown, not as a problem.
+    static func prefersPostQuantum(_ kex: [String]) -> Bool? {
+        guard let first = kex.first else { return nil }
+        return isPostQuantumKex(first)
+    }
+
+    /// Flag when ssh would not negotiate a post-quantum key exchange: by default (`defaultKex`,
+    /// from `ssh -G` on a host no config block names) or for configured hosts that override
+    /// it. Keys aren't flagged: no SSH key type is post-quantum yet, and a signature can't be
+    /// broken after the fact the way recorded traffic can. nil = nothing to report.
+    public static func keyExchangeFinding(defaultKex: [String],
+                                          hostKex: [(alias: String, kex: [String])]) -> Finding? {
+        let why = "ssh uses the first algorithm in its list that the server also supports, so the session key isn't post-quantum: traffic recorded today could be decrypted once a large quantum computer exists. Your keys (fob's P-256 ones included) aren't post-quantum either, but no SSH key type is yet, and a login signature can't be broken after the fact."
+        if prefersPostQuantum(defaultKex) == false {
+            if !defaultKex.contains(where: isPostQuantumKex) {
+                return Finding(severity: .low, category: "Config",
+                    title: "ssh can't negotiate a post-quantum key exchange",
+                    detail: "Your ssh offers no post-quantum key exchange at all (\(defaultKex.first!) first): a KexAlgorithms line in your ssh config leaves them out, or this OpenSSH predates them. \(why) Remove that line, or start it with mlkem768x25519-sha256,sntrup761x25519-sha512.",
+                    fix: .command(postQuantumKexLine))
+            }
+            return Finding(severity: .low, category: "Config",
+                title: "ssh prefers a key exchange that isn't post-quantum (\(defaultKex.first!))",
+                detail: "\(defaultKex.first!) comes ahead of the post-quantum exchanges in ssh's list (macOS's bundled OpenSSH lists it first unless your config reorders it). \(why) Add this line under `Host *` in ~/.ssh/config to put the post-quantum ones first.",
+                fix: .command(postQuantumKexLine))
+        }
+        let weak = hostKex.filter { prefersPostQuantum($0.kex) == false }.map(\.alias)
+        guard !weak.isEmpty else { return nil }
+        let names = weak.map { "“\($0)”" }.joined(separator: ", ")
+        return Finding(severity: .low, category: "Config",
+            title: "\(weak.count) host\(weak.count == 1 ? "" : "s") skip the post-quantum key exchange",
+            detail: "A KexAlgorithms line for \(names) puts a classical exchange first. \(why) Drop that line, or start it with mlkem768x25519-sha256,sntrup761x25519-sha512.",
+            fix: .none)
+    }
+
     // MARK: - File permissions
 
     /// A private key readable by group or other (`mode & 0o077 != 0`) — ssh itself refuses

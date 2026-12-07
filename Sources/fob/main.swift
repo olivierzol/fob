@@ -152,6 +152,20 @@ func sshAddListPublicKeys() -> String {
     return String(decoding: data, as: UTF8.self)
 }
 
+/// `ssh -G <host>`: the effective client config for a host, without connecting ("" on failure).
+func sshEffectiveConfig(_ host: String) -> String {
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
+    process.arguments = ["-G", "--", host]
+    let pipe = Pipe(); process.standardOutput = pipe; process.standardError = Pipe()
+    process.standardInput = FileHandle.nullDevice
+    guard (try? process.run()) != nil else { return "" }
+    let data = pipe.fileHandleForReading.readDataToEndOfFile()
+    process.waitUntilExit()
+    guard process.terminationStatus == 0 else { return "" }
+    return String(decoding: data, as: UTF8.self)
+}
+
 func sshCheckupFindings(fobKeyBlobs: Set<String>, fobKeyNames: Set<String>) -> [SSHCheckup.Finding] {
     var findings: [SSHCheckup.Finding] = []
     let home = FileManager.default.homeDirectoryForCurrentUser
@@ -197,6 +211,16 @@ func sshCheckupFindings(fobKeyBlobs: Set<String>, fobKeyNames: Set<String>) -> [
 
     let config = (try? String(contentsOf: sshDir.appendingPathComponent("config"), encoding: .utf8)) ?? ""
     findings += SSHCheckup.scanConfig(config)
+
+    // Post-quantum key exchange: what ssh would offer by default and per configured host.
+    let hostKex = HostSetup.listHostBlocks(in: config).map {
+        (alias: $0.alias, kex: SSHCheckup.kexAlgorithms(fromSSHG: sshEffectiveConfig($0.alias)))
+    }
+    if let f = SSHCheckup.keyExchangeFinding(
+        defaultKex: SSHCheckup.kexAlgorithms(fromSSHG: sshEffectiveConfig("fob-checkup.invalid")),
+        hostKex: hostKex) {
+        findings.append(f)
+    }
 
     let includeCount = GitConfig.parseIncludeEntries(gitIncludeRegexp()).count
     if let f = SSHCheckup.identityFinding(includeCount: includeCount,
@@ -354,6 +378,7 @@ do {
                 print("")
                 print("[\(f.severity.label)] \(f.title)")
                 print("  \(f.detail)")
+                if case .command(let cmd) = f.fix { print("  → \(cmd)") }
             }
         }
 
