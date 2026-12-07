@@ -846,6 +846,18 @@ final class AppState: ObservableObject {
         let config = (try? String(contentsOf: sshDir.appendingPathComponent("config"), encoding: .utf8)) ?? ""
         findings += SSHCheckup.scanConfig(config)
 
+        // 2a. Post-quantum key exchange: what ssh would offer by default and per configured host.
+        let (_, defaultOut) = await runProcess("/usr/bin/ssh", ["-G", "--", "fob-checkup.invalid"])
+        var hostKex: [(alias: String, kex: [String])] = []
+        for block in HostSetup.listHostBlocks(in: config) {
+            let (status, out) = await runProcess("/usr/bin/ssh", ["-G", "--", block.alias])
+            if status == 0 { hostKex.append((block.alias, SSHCheckup.kexAlgorithms(fromSSHG: out))) }
+        }
+        if let f = SSHCheckup.keyExchangeFinding(
+            defaultKex: SSHCheckup.kexAlgorithms(fromSSHG: defaultOut), hostKex: hostKex) {
+            findings.append(f)
+        }
+
         // 2b. Multi-account git-identity footgun.
         let identities = discoverGitIdentities()
         let useConfigOnly = runGitSync(["config", "--global", "user.useConfigOnly"])

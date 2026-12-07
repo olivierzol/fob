@@ -250,6 +250,14 @@ It flags:
 - **Weak or world-readable keys** — DSA / short RSA, or key files other accounts can read.
 - **Risky `~/.ssh/config` directives** — `StrictHostKeyChecking no`, `UserKnownHostsFile
   /dev/null`, `ForwardAgent yes`, `IdentitiesOnly no` (amplified when set under `Host *`).
+- **A key exchange that isn't post-quantum** — ssh uses the first key exchange in its list
+  that the server supports, and macOS's bundled OpenSSH puts `ecdh-sha2-nistp256` ahead of
+  the post-quantum `mlkem768x25519-sha256`. Sessions can then be recorded today and
+  decrypted by a future quantum computer. The fix is one line under `Host *`:
+  `KexAlgorithms ^mlkem768x25519-sha256,sntrup761x25519-sha512`. It also names hosts whose
+  own `KexAlgorithms` line puts a classical exchange first. Keys aren't flagged: no SSH key
+  type is post-quantum yet (fob's Secure Enclave keys are P-256), and a login signature
+  can't be broken after the fact.
 - **Multi-account git footguns** — with per-directory `includeIf` identities but no
   `user.useConfigOnly` guard, a repo outside those directories silently commits as your
   default account (the classic "wrong email leaked into a commit" bug). The robust fix is

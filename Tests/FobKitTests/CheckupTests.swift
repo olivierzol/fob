@@ -282,4 +282,47 @@ final class CheckupTests: XCTestCase {
         let f = SSHCheckup.scanConfig("Host x\n  UserKnownHostsFile /dev/null\n")
         XCTAssertTrue(f.contains { $0.title.contains("/dev/null") && $0.severity == .high })
     }
+
+    // MARK: - Post-quantum key exchange
+
+    private let macDefaultKex = ["ecdh-sha2-nistp256", "mlkem768x25519-sha256", "sntrup761x25519-sha512", "curve25519-sha256"]
+    private let pqFirstKex = ["mlkem768x25519-sha256", "sntrup761x25519-sha512", "ecdh-sha2-nistp256"]
+
+    func testKexAlgorithmsParsedFromSSHG() {
+        let out = "user oliv\nhostname x\nkexalgorithms mlkem768x25519-sha256,curve25519-sha256\nport 22\n"
+        XCTAssertEqual(SSHCheckup.kexAlgorithms(fromSSHG: out), ["mlkem768x25519-sha256", "curve25519-sha256"])
+        XCTAssertEqual(SSHCheckup.kexAlgorithms(fromSSHG: "Pseudo-terminal will not be allocated\n"), [])
+    }
+
+    func testClassicalKexFirstIsFlaggedWithThePrependFix() {
+        let f = SSHCheckup.keyExchangeFinding(defaultKex: macDefaultKex, hostKex: [])
+        XCTAssertEqual(f?.severity, .low)
+        XCTAssertTrue(f?.title.contains("ecdh-sha2-nistp256") == true)
+        XCTAssertEqual(f?.fix, .command("KexAlgorithms ^mlkem768x25519-sha256,sntrup761x25519-sha512"))
+    }
+
+    func testNoPostQuantumKexAtAllIsFlagged() {
+        let f = SSHCheckup.keyExchangeFinding(defaultKex: ["curve25519-sha256"], hostKex: [])
+        XCTAssertTrue(f?.title.contains("can't negotiate") == true)
+    }
+
+    func testPostQuantumFirstIsClean() {
+        XCTAssertNil(SSHCheckup.keyExchangeFinding(defaultKex: pqFirstKex,
+                                                    hostKex: [(alias: "gh", kex: pqFirstKex)]))
+        // sntrup761 counts too.
+        XCTAssertNil(SSHCheckup.keyExchangeFinding(defaultKex: ["sntrup761x25519-sha512@openssh.com"], hostKex: []))
+    }
+
+    func testHostOverridingThePostQuantumDefaultIsNamed() {
+        let f = SSHCheckup.keyExchangeFinding(defaultKex: pqFirstKex, hostKex: [
+            (alias: "gh", kex: pqFirstKex), (alias: "old-box", kex: ["diffie-hellman-group14-sha256"])])
+        XCTAssertTrue(f?.title.hasPrefix("1 host") == true)
+        XCTAssertTrue(f?.detail.contains("old-box") == true)
+        XCTAssertFalse(f?.detail.contains("“gh”") == true)
+    }
+
+    func testUnknownKexReportsNothing() {
+        // ssh -G failed: no list, so nothing to say.
+        XCTAssertNil(SSHCheckup.keyExchangeFinding(defaultKex: [], hostKex: [(alias: "x", kex: [])]))
+    }
 }
