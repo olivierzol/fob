@@ -479,14 +479,65 @@ private struct MenuRow<Content: View>: View {
 }
 
 /// The green "listening" status dot with a gentle pulse.
+///
+/// The menu-bar panel's view stays alive after the panel closes, so a `repeatForever`
+/// animation kept redrawing the hidden window around the clock (a steady ~10–15% CPU, and
+/// a busy main thread when Configure opened). The pulse is driven by a TimelineView that
+/// pauses whenever the panel's window isn't on screen.
 private struct PulsingDot: View {
     let color: Color
-    @State private var on = false
+    @State private var visible = false
 
     var body: some View {
-        Circle().fill(color).frame(width: 7, height: 7)
-            .opacity(on ? 0.4 : 1).scaleEffect(on ? 0.82 : 1)
-            .animation(.easeInOut(duration: 1.2).repeatForever(autoreverses: true), value: on)
-            .onAppear { on = true }
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !visible)) { ctx in
+            // 0 → 1 → 0 every 2.4 s, eased like the old .easeInOut(1.2) autoreversing pulse.
+            let phase = visible ? (1 - cos(ctx.date.timeIntervalSinceReferenceDate * .pi / 1.2)) / 2 : 0
+            Circle().fill(color).frame(width: 7, height: 7)
+                .opacity(1 - 0.6 * phase).scaleEffect(1 - 0.18 * phase)
+        }
+        .background(WindowVisibilityReader(visible: $visible))
+    }
+}
+
+/// Reports whether the hosting window is visible on screen (ordered in and not occluded).
+private struct WindowVisibilityReader: NSViewRepresentable {
+    @Binding var visible: Bool
+
+    func makeNSView(context: Context) -> ProbeView {
+        let v = ProbeView()
+        v.onChange = { visible in
+            DispatchQueue.main.async { if self.visible != visible { self.visible = visible } }
+        }
+        return v
+    }
+
+    func updateNSView(_ nsView: ProbeView, context: Context) {}
+
+    final class ProbeView: NSView {
+        var onChange: ((Bool) -> Void)?
+        private var observers: [NSObjectProtocol] = []
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            observers.forEach(NotificationCenter.default.removeObserver)
+            observers = []
+            guard let window else { onChange?(false); return }
+            let nc = NotificationCenter.default
+            observers = [
+                nc.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: window,
+                               queue: .main) { [weak self] _ in self?.report() },
+                // Still "visible" while closing, so say false outright.
+                nc.addObserver(forName: NSWindow.willCloseNotification, object: window,
+                               queue: .main) { [weak self] _ in self?.onChange?(false) },
+            ]
+            report()
+        }
+
+        private func report() {
+            guard let window else { onChange?(false); return }
+            onChange?(window.isVisible && window.occlusionState.contains(.visible))
+        }
+
+        deinit { observers.forEach(NotificationCenter.default.removeObserver) }
     }
 }
