@@ -15,8 +15,8 @@
 # Gatekeeper caches verdicts per bundle-directory inode, which is why
 # Scripts/build-app.sh refuses to put an ad-hoc build at the cask's path.
 cask "fob" do
-  version "0.17.4"
-  sha256 "9f692e317ace996c3c571889d1ba9303d7b166127a68a89bc2857ade4b4b64b3"
+  version "0.17.5"
+  sha256 "c49cdbc50619b437f9b3ddb3ab0e0217b5da99eeca1ab8096d45c6ca0e4bc188"
 
   url "https://github.com/olivierzol/fob/releases/download/v#{version}/fob-#{version}.zip"
   name "fob"
