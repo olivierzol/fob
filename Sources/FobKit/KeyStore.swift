@@ -64,12 +64,15 @@ public struct KeyStore {
     private static func selectPolicyStore(keysDirectory: URL) -> PolicyStore {
         let file = FilePolicyStore(keysDirectory: keysDirectory)
         guard KeychainPolicyStore.isAvailable() else {
-            diagnostic("policy store: files (keychain unavailable — dev/unsigned build)")
+            // The normal case for every release: the keychain store needs a
+            // keychain-access-groups entitlement, which releases don't carry
+            // (docs/CONFIG-INTEGRITY.md). Not a dev-build or signing problem.
+            diagnostic("policy store: files in ~/.fob/keys (this build has no keychain access group)")
             return file
         }
         let keychain = KeychainPolicyStore()
         guard keychain.migrate(from: file, keys: keyNames(in: keysDirectory)) else {
-            diagnostic("policy store: files (keychain migration incomplete)")
+            diagnostic("policy store: files in ~/.fob/keys (couldn't move every policy into the keychain)")
             return file
         }
         diagnostic("policy store: keychain (code-identity gated)")
