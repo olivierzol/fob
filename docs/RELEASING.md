@@ -53,7 +53,7 @@ Every step is local and needs you present (signed commit/tag, notarization, publ
    git push origin main v0.3.0
    ```
 3. Build, sign, notarize, staple — produces `fob-<version>.zip` and prints its SHA-256.
-   `release.sh` auto-detects the sole Developer ID Application identity in your keychain
+   `release.sh` auto-detects the first Developer ID Application identity in your keychain
    (or set `FOB_SIGN_IDENTITY` to pin it):
    ```sh
    AC_KEYCHAIN_PROFILE=fob-notary ./Scripts/release.sh

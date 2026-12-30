@@ -11,7 +11,7 @@
 #
 # Required environment:
 #   FOB_SIGN_IDENTITY    "Developer ID Application: Name (TEAMID)" or its SHA-1.
-#                        If unset, the sole Developer ID Application identity found
+#                        If unset, the first Developer ID Application identity found
 #                        in the keychain is used.
 #
 # Notarization credentials — App Store Connect API key (recommended in CI):
@@ -24,9 +24,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-# Fall back to the one Developer ID Application identity in the keychain.
+# Fall back to the first Developer ID Application identity in the keychain, by
+# fingerprint: an old and a new certificate share a name, and codesign refuses that.
 : "${FOB_SIGN_IDENTITY:=$(security find-identity -v -p codesigning \
-    | awk -F'"' '/Developer ID Application/{print $2; exit}')}"
+    | awk '/Developer ID Application/{print $2; exit}')}"
 [[ -n "${FOB_SIGN_IDENTITY:-}" ]] || {
     echo "error: no Developer ID Application identity found; set FOB_SIGN_IDENTITY" >&2
     exit 1
